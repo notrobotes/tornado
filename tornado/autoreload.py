@@ -308,6 +308,12 @@ def main() -> None:
             runpy.run_module(opts.module, run_name="__main__", alter_sys=True)
         else:
             assert path is not None
+            # run_path removes the temporary __main__ from sys.modules, so
+            # watch the script or zip file explicitly.
+            if os.path.isdir(path):
+                watch(os.path.join(path, "__main__.py"))
+            else:
+                watch(path)
             runpy.run_path(path, run_name="__main__")
     except SystemExit as e:
         exit_status = e.code

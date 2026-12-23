@@ -4,6 +4,7 @@ import subprocess
 import sys
 import textwrap
 import time
+from pathlib import Path
 from subprocess import Popen
 from tempfile import mkdtemp
 
@@ -68,7 +69,7 @@ class AutoreloadTest(TestCase):
                 with open(os.path.join(base_path, name), "w", encoding="utf-8") as f:
                     f.write(textwrap.dedent(contents))
 
-    def run_subprocess(self, args):
+    def run_subprocess(self, args, on_poll=None):
         # Make sure the tornado module under test is available to the test
         # application
         parts = [os.getcwd()]
@@ -93,10 +94,13 @@ class AutoreloadTest(TestCase):
         for i in range(40):
             if p.poll() is not None:
                 break
+            if on_poll is not None:
+                on_poll()
             time.sleep(0.1)
         else:
             p.kill()
-            raise Exception("subprocess failed to terminate")
+            out = p.communicate()[0]
+            self.fail(f"subprocess failed to terminate, stdout: {out!r}")
 
         out = p.communicate()[0]
         self.assertEqual(p.returncode, 0)
@@ -182,6 +186,35 @@ exec(open("run_twice_magic.py", encoding="utf-8").read())
                         f"{expect_import}\nStarting __name__='__main__', __spec__.name=__main__\n"
                         * 2,
                     )
+
+    def test_reload_wrapper_path(self):
+        script = Path(self.path, "__main__.py")
+        ready = Path(self.path, "ready")
+
+        def edit_script():
+            if ready.exists():
+                ready.unlink()
+                script.write_text(
+                    "import os\nprint('updated', flush=True)\nos._exit(0)\n",
+                    encoding="utf-8",
+                )
+            # The first poll only records the mtime. Keep advancing it until
+            # the wrapper reloads, even on filesystems with coarse timestamps.
+            mtime = script.stat().st_mtime + 2
+            os.utime(script, (mtime, mtime))
+
+        for target in ["__main__.py", "."]:
+            with self.subTest(target=target):
+                script.write_text(
+                    "from pathlib import Path\nprint('original', flush=True)\n"
+                    "Path('ready').touch()\n",
+                    encoding="utf-8",
+                )
+                out = self.run_subprocess(
+                    [sys.executable, "-m", "tornado.autoreload", target],
+                    on_poll=edit_script,
+                )
+                self.assertEqual(out, "original\nupdated\n")
 
     def test_reload_wrapper_preservation(self):
         # This test verifies that when `python -m tornado.autoreload`
